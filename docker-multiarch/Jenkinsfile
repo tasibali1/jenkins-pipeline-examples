@@ -1,0 +1,56 @@
+// Example: multi-arch image build with buildx. Needed once we started
+// running some workloads on Graviton (arm64) nodes alongside amd64.
+// Goes straight through docker buildx rather than the docker.build()
+// pipeline step, which doesn't support --platform.
+pipeline {
+    agent { label 'docker' }
+
+    environment {
+        REGISTRY   = 'ghcr.io/OWNER'
+        IMAGE_NAME = 'multiarch-app'
+        IMAGE_TAG  = "${env.BUILD_NUMBER}"
+        BUILDER    = 'multiarch-builder'
+    }
+
+    options {
+        timestamps()
+    }
+
+    stages {
+        stage('Setup buildx') {
+            steps {
+                sh """
+                    docker buildx create --name ${BUILDER} --use || docker buildx use ${BUILDER}
+                    docker buildx inspect --bootstrap
+                """
+            }
+        }
+
+        stage('Login') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'ghcr-creds', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_TOKEN')]) {
+                    sh 'echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+                }
+            }
+        }
+
+        stage('Build & push (amd64 + arm64)') {
+            steps {
+                sh """
+                    docker buildx build \
+                        --platform linux/amd64,linux/arm64 \
+                        --tag ${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} \
+                        --tag ${REGISTRY}/${IMAGE_NAME}:latest \
+                        --push \
+                        .
+                """
+            }
+        }
+    }
+
+    post {
+        always {
+            sh "docker buildx rm ${BUILDER} || true"
+        }
+    }
+}

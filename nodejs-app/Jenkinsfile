@@ -1,0 +1,98 @@
+// Example: Node.js service - install, lint, test, build image, push to ECR,
+// deploy to dev on develop, deploy to prod on main behind a manual gate.
+pipeline {
+    agent any
+
+    environment {
+        AWS_REGION   = 'me-south-1'
+        ECR_REGISTRY = '123456789012.dkr.ecr.me-south-1.amazonaws.com'
+        IMAGE_NAME   = 'nodejs-app'
+        IMAGE_TAG    = "${env.BUILD_NUMBER}"
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    stages {
+        stage('Install') {
+            agent { docker { image 'node:20-alpine'; reuseNode true } }
+            steps {
+                sh 'npm ci'
+            }
+        }
+
+        stage('Lint') {
+            agent { docker { image 'node:20-alpine'; reuseNode true } }
+            steps {
+                sh 'npm run lint'
+            }
+        }
+
+        stage('Test') {
+            agent { docker { image 'node:20-alpine'; reuseNode true } }
+            steps {
+                sh 'npm test -- --reporters=default --reporters=jest-junit'
+            }
+            post {
+                always {
+                    junit testResults: 'reports/junit.xml', allowEmptyResults: true
+                }
+            }
+        }
+
+        stage('Build image') {
+            steps {
+                script {
+                    dockerImage = docker.build(
+                        "${IMAGE_NAME}:${IMAGE_TAG}",
+                        "--pull -f Dockerfile ."
+                    )
+                }
+            }
+        }
+
+        stage('Push to ECR') {
+            steps {
+                sh """
+                    aws ecr get-login-password --region ${AWS_REGION} | \
+                        docker login --username AWS --password-stdin ${ECR_REGISTRY}
+                """
+                sh "docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+                sh "docker push ${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+            }
+        }
+
+        stage('Deploy dev') {
+            when { branch 'develop' }
+            steps {
+                sh "aws eks update-kubeconfig --name dev-eks --region ${AWS_REGION}"
+                sh "kubectl set image deployment/nodejs-app app=${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} -n dev"
+                sh 'kubectl rollout status deployment/nodejs-app -n dev --timeout=180s'
+            }
+        }
+
+        stage('Deploy prod') {
+            when { branch 'main' }
+            steps {
+                timeout(time: 30, unit: 'MINUTES') {
+                    input message: "Deploy ${IMAGE_TAG} to prod?", ok: 'Deploy'
+                }
+                sh "aws eks update-kubeconfig --name prod-eks --region ${AWS_REGION}"
+                sh "kubectl set image deployment/nodejs-app app=${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} -n prod"
+                sh 'kubectl rollout status deployment/nodejs-app -n prod --timeout=300s'
+            }
+        }
+    }
+
+    post {
+        always {
+            sh "docker rmi ${IMAGE_NAME}:${IMAGE_TAG} || true"
+        }
+        failure {
+            echo "Build failed - see ${env.BUILD_URL}console"
+        }
+    }
+}

@@ -1,0 +1,92 @@
+// Example: parameterized Terraform pipeline. One job, three actions,
+// workspace picked from the ENV parameter. Apply and destroy both require
+// manual approval and restrict who's allowed to click the button.
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ACTION', choices: ['plan', 'apply', 'destroy'], description: 'Terraform action to run')
+        choice(name: 'ENV', choices: ['dev', 'staging', 'prod'], description: 'Terraform workspace / environment')
+    }
+
+    environment {
+        TF_IN_AUTOMATION = 'true'
+        PLAN_FILE         = "tfplan-${params.ENV}.out"
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    stages {
+        stage('Init') {
+            steps {
+                sh 'terraform init -input=false'
+                sh "terraform workspace select ${params.ENV} || terraform workspace new ${params.ENV}"
+            }
+        }
+
+        stage('Fmt & Validate') {
+            steps {
+                sh 'terraform fmt -check -recursive'
+                sh 'terraform validate'
+            }
+        }
+
+        stage('Plan') {
+            when { expression { params.ACTION == 'plan' || params.ACTION == 'apply' } }
+            steps {
+                sh "terraform plan -input=false -var-file=envs/${params.ENV}.tfvars -out=${PLAN_FILE}"
+            }
+            post {
+                success {
+                    archiveArtifacts artifacts: "${PLAN_FILE}", fingerprint: true
+                }
+            }
+        }
+
+        stage('Approval: Apply') {
+            when { expression { params.ACTION == 'apply' } }
+            steps {
+                timeout(time: 30, unit: 'MINUTES') {
+                    // restrict who can approve prod applies - adjust group per org
+                    input message: "Apply plan for ${params.ENV}?",
+                          ok: 'Apply',
+                          submitter: params.ENV == 'prod' ? 'platform-leads' : 'platform-team'
+                }
+            }
+        }
+
+        stage('Apply') {
+            when { expression { params.ACTION == 'apply' } }
+            steps {
+                sh "terraform apply -input=false ${PLAN_FILE}"
+            }
+        }
+
+        stage('Approval: Destroy') {
+            when { expression { params.ACTION == 'destroy' } }
+            steps {
+                timeout(time: 15, unit: 'MINUTES') {
+                    input message: "Destroy ${params.ENV}? This cannot be undone.",
+                          ok: 'Destroy',
+                          submitter: 'platform-leads'
+                }
+            }
+        }
+
+        stage('Destroy') {
+            when { expression { params.ACTION == 'destroy' } }
+            steps {
+                sh "terraform destroy -input=false -auto-approve -var-file=envs/${params.ENV}.tfvars"
+            }
+        }
+    }
+
+    post {
+        always {
+            sh "rm -f ${PLAN_FILE}"
+        }
+    }
+}

@@ -1,0 +1,56 @@
+// Example: Python service - venv, ruff for lint, pytest with coverage
+// archived as an HTML report. No image build here, see nodejs-app or
+// docker-multiarch for that side of things.
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    stages {
+        stage('Setup venv') {
+            steps {
+                sh '''
+                    python3 -m venv .venv
+                    . .venv/bin/activate
+                    pip install --upgrade pip
+                    pip install -r requirements.txt -r requirements-dev.txt
+                '''
+            }
+        }
+
+        stage('Lint') {
+            steps {
+                sh '''
+                    . .venv/bin/activate
+                    ruff check .
+                '''
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh '''
+                    . .venv/bin/activate
+                    pytest --junitxml=reports/junit.xml \
+                           --cov=app --cov-report=html:reports/coverage \
+                           --cov-report=term
+                '''
+            }
+            post {
+                always {
+                    junit testResults: 'reports/junit.xml', allowEmptyResults: true
+                    archiveArtifacts artifacts: 'reports/coverage/**', allowEmptyArchive: true
+                }
+            }
+        }
+    }
+
+    post {
+        cleanup {
+            sh 'rm -rf .venv'
+        }
+    }
+}

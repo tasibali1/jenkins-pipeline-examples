@@ -1,0 +1,22 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*.out
+crash.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+reports/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
